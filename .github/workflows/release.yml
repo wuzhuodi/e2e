@@ -59,6 +59,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # 幂等确保 release 存在（不依赖 create-release job）
+          gh release view "${GITHUB_REF_NAME}" --repo "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create "${GITHUB_REF_NAME}" --title "E2EE Chat ${GITHUB_REF_NAME}" \
+                 --repo "${{ github.repository }}" --draft --notes "三平台构建产物"
           gh release upload "${GITHUB_REF_NAME}" \
             e2ee_app/build/app/outputs/flutter-apk/app-release.apk \
             --repo "${{ github.repository }}" --clobber
@@ -130,6 +134,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          gh release view "${env:GITHUB_REF_NAME}" --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "${env:GITHUB_REF_NAME}" --title "E2EE Chat ${env:GITHUB_REF_NAME}" --repo "${{ github.repository }}" --draft --notes "三平台构建产物"
+          }
           gh release upload "${env:GITHUB_REF_NAME}" e2ee_app-windows.zip --repo "${{ github.repository }}" --clobber
 
       - uses: actions/upload-artifact@v4
@@ -172,6 +180,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          gh release view "${GITHUB_REF_NAME}" --repo "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create "${GITHUB_REF_NAME}" --title "E2EE Chat ${GITHUB_REF_NAME}" \
+                 --repo "${{ github.repository }}" --draft --notes "三平台构建产物"
           gh release upload "${GITHUB_REF_NAME}" \
             e2ee_app/e2ee_app-unsigned.ipa \
             --repo "${{ github.repository }}" --clobber
