@@ -1,0 +1,43 @@
+# ===== 排除与本项目无关的目录 =====
+# 这些是工作区里其他项目的文件夹，不属于 e2e 仓库
+/GestaltX/
+/recipe-app/
+/shiguang/
+
+# ===== 通用 =====
+# 操作系统
+.DS_Store
+Thumbs.db
+
+# ===== Python（server）=====
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+# 服务器数据库（含账号/公钥/离线密文，不提交）
+server/data/
+chat.db
+
+# ===== Dart / Flutter =====
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+.idea/
+.vscode/
+# libsignal WASM 构建产物（web）
+e2ee_app/web/pkg/
+
+# ===== 密钥/敏感文件（绝对不能提交）=====
+*.pem
+*.key
+*_private_key*
+*.jks
+*.keystore
+
+# ===== 临时文件 =====
+*.log
+*.tar.gz

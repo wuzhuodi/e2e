@@ -1,0 +1,270 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:libsignal/libsignal.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import 'api.dart';
+import 'crypto.dart';
+import 'db.dart';
+
+/// 一条聊天消息。
+class Message {
+  Message({
+    required this.peer,
+    required this.text,
+    required this.outgoing,
+    required this.time,
+  });
+
+  final String peer;
+  final String text;
+  final bool outgoing;
+  final DateTime time;
+}
+
+/// 核心业务：登录、密钥、WebSocket、收发消息、会话管理。
+///
+/// 聊天记录持久化到本地加密库（SQLCipher），密钥存 flutter_secure_storage。
+class ChatClient extends ChangeNotifier {
+  ChatClient(this.base, this.username);
+
+  final String base;
+  final String username;
+
+  static const _storage = FlutterSecureStorage();
+  static const _tokenKey = 'session_token';
+  static const _userKey = 'session_user';
+  static const _baseKey = 'server_base';
+
+  Api? _api;
+  CryptoSession? _crypto;
+  WebSocketChannel? _channel;
+  ChatDatabase? _db;
+
+  final Map<String, List<Message>> _conversations = {};
+  final List<String> _contacts = [];
+  String? _error;
+  bool _connected = false;
+
+  /// 待核对身份钥变化的联系人 -> 新安全码（60 位数字）。
+  final Map<String, String> _pendingIdentityChange = {};
+
+  /// 有身份钥变化待核对的联系人列表。
+  List<String> get pendingIdentityChanges =>
+      List.unmodifiable(_pendingIdentityChange.keys);
+
+  bool get connected => _connected;
+  String? get error => _error;
+  List<String> get contacts => List.unmodifiable(_contacts);
+  List<Message> messagesOf(String peer) => _conversations[peer] ?? const [];
+
+  /// 登录：验证 -> 保存登录状态 -> 初始化。
+  Future<void> login(String password) async {
+    try {
+      final api = await Api.login(base, username, password);
+      await _storage.write(key: _tokenKey, value: api.token);
+      await _storage.write(key: _userKey, value: username);
+      await _storage.write(key: _baseKey, value: base);
+      await _setup(api);
+    } catch (e) {
+      _error = e.toString();
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// 尝试用保存的登录状态自动登录；无有效会话则返回 null。
+  static Future<ChatClient?> tryRestore() async {
+    final token = await _storage.read(key: _tokenKey);
+    final username = await _storage.read(key: _userKey);
+    final base = await _storage.read(key: _baseKey);
+    if (token == null || username == null || base == null) return null;
+    final client = ChatClient(base, username);
+    try {
+      await client._setup(Api(base, token));
+      return client;
+    } catch (e) {
+      client.dispose();
+      return null; // token 失效或网络异常，回退到手动登录
+    }
+  }
+
+  /// 用已获得的 token 完成初始化（密钥、公钥、数据库、WebSocket）。
+  Future<void> _setup(Api api) async {
+    _api = api;
+    _crypto = await CryptoSession.create(username);
+    await api.uploadKeys(await _crypto!.generateBundle());
+    _db = await ChatDatabase.open(username);
+    await _loadHistory();
+    await _connectWs();
+    notifyListeners();
+  }
+
+  /// 清除保存的登录状态（登出）。
+  static Future<void> clearSavedSession() async {
+    await _storage.delete(key: _tokenKey);
+    await _storage.delete(key: _userKey);
+    await _storage.delete(key: _baseKey);
+  }
+
+  Future<void> _connectWs() async {
+    final wsBase = base.replaceFirst('http', 'ws');
+    final channel = WebSocketChannel.connect(
+      Uri.parse('$wsBase/ws?token=${_api!.token}'),
+    );
+    _channel = channel;
+    _connected = true;
+    channel.stream.listen(_handleIncoming, onDone: () {
+      _connected = false;
+      notifyListeners();
+    }, onError: (_) {
+      _connected = false;
+      notifyListeners();
+    });
+  }
+
+  void _handleIncoming(dynamic data) {
+    final msg = jsonDecode(data as String) as Map<String, dynamic>;
+    if (msg['type'] == 'message') {
+      _decryptAndStore(
+        msg['from'] as String,
+        msg['ciphertext'] as String,
+        msg,
+      );
+    }
+  }
+
+  Future<void> _decryptAndStore(
+    String from,
+    String ciphertext,
+    Map<String, dynamic> raw,
+  ) async {
+    try {
+      final plaintext = await _crypto!.decrypt(from, ciphertext);
+      await _add(Message(peer: from, text: plaintext, outgoing: false, time: DateTime.now()));
+      if (raw['offline'] == true) {
+        _channel?.sink.add(jsonEncode({'type': 'ack', 'ids': [raw['id']]}));
+      }
+    } catch (e) {
+      debugPrint('解密失败: $e');
+    }
+  }
+
+  /// 发送消息（必要时先建立会话）。
+  ///
+  /// 每次发送前都校验对方身份钥；若变化抛 [IdentityChangedException]，不发送。
+  Future<void> send(String to, String text) async {
+    try {
+      // 每次发送前拉取对方公钥包，校验身份钥是否变化
+      final bundle = await _api!.fetchKeys(to);
+      if (!await _crypto!.verifyIdentity(to, bundle)) {
+        throw IdentityChangedException(to, bundle);
+      }
+      if (!await _crypto!.hasSession(to)) {
+        await _crypto!.establishSession(to, bundle);
+      }
+      final b64 = await _crypto!.encrypt(to, text);
+      _channel?.sink.add(jsonEncode({
+        'type': 'message',
+        'to': to,
+        'id': _genId(),
+        'ciphertext': b64,
+      }));
+      await _add(Message(peer: to, text: text, outgoing: true, time: DateTime.now()));
+    } on IdentityChangedException catch (e) {
+      // 记下待核对状态，供 UI 弹窗
+      final peerIdentity = PublicKey.deserialize(
+        bytes: base64Decode(e.bundle['identity_pub'] as String),
+      );
+      _pendingIdentityChange[e.peer] =
+          await _crypto!.safetyNumberWithKey(e.peer, peerIdentity);
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// 用户核对安全码后接受新身份钥，返回是否成功（并重发原消息）。
+  Future<void> acceptIdentityChange(String peer) async {
+    final bundle = await _api!.fetchKeys(peer);
+    await _crypto!.acceptIdentityChange(peer, bundle);
+    _pendingIdentityChange.remove(peer);
+    notifyListeners();
+  }
+
+  /// 拒绝身份钥变化。
+  void rejectIdentityChange(String peer) {
+    _pendingIdentityChange.remove(peer);
+    notifyListeners();
+  }
+
+  /// 某联系人的待核对安全码，无则 null。
+  String? pendingSafetyNumber(String peer) => _pendingIdentityChange[peer];
+
+  /// 手动添加联系人（会话列表用）。
+  void addContact(String name) {
+    if (!_contacts.contains(name)) {
+      _contacts.add(name);
+      notifyListeners();
+    }
+  }
+
+  /// 与 [peer] 的安全码（60 位数字），需已建立会话（有对方身份钥）。
+  Future<String> safetyNumber(String peer) async {
+    final crypto = _crypto!;
+    final peerIdentity = await crypto.identityStore.getIdentity(
+      ProtocolAddress(name: peer, deviceId: 1),
+    );
+    if (peerIdentity == null) {
+      throw Exception('尚未与该联系人建立会话，无法计算安全码');
+    }
+    final fp = Fingerprint(
+      iterations: 5200,
+      version: 2,
+      localIdentifier: Uint8List.fromList(utf8.encode(username)),
+      localPublicKey: crypto.identity.publicKey,
+      remoteIdentifier: Uint8List.fromList(utf8.encode(peer)),
+      remotePublicKey: peerIdentity.serialize(),
+    );
+    return fp.displayString();
+  }
+
+  Future<void> _add(Message m) async {
+    _conversations.putIfAbsent(m.peer, () => []).add(m);
+    if (!_contacts.contains(m.peer)) _contacts.add(m.peer);
+    await _db?.insertMessage(peer: m.peer, outgoing: m.outgoing, text: m.text);
+    notifyListeners();
+  }
+
+  /// 从加密库加载历史消息与会话列表。
+  Future<void> _loadHistory() async {
+    final peers = await _db!.getPeers();
+    for (final peer in peers) {
+      final stored = await _db!.loadMessages(peer);
+      if (!_contacts.contains(peer)) _contacts.add(peer);
+      _conversations[peer] = stored
+          .map((m) => Message(
+                peer: m.peer,
+                text: m.text,
+                outgoing: m.outgoing,
+                time: m.time,
+              ))
+          .toList();
+    }
+  }
+
+  @override
+  void dispose() {
+    _channel?.sink.close();
+    _db?.close();
+    super.dispose();
+  }
+
+  String _genId() {
+    final r = Random.secure();
+    return '${DateTime.now().microsecondsSinceEpoch}-${r.nextInt(0xFFFFFF)}';
+  }
+}

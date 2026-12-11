@@ -1,0 +1,45 @@
+name: iOS Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+
+      - name: Flutter pub get
+        working-directory: e2ee_app
+        run: flutter pub get
+
+      # libsignal 原生库由 Dart build hook 自动下载预编译版本；CocoaPods 由 flutter 自动处理。
+      - name: Build iOS (no codesign)
+        working-directory: e2ee_app
+        run: flutter build ios --release --no-codesign
+
+      - name: Package IPA
+        working-directory: e2ee_app
+        run: |
+          mkdir -p Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r -y e2ee_app-unsigned.ipa Payload/
+          rm -rf Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2ee_app-ios-unsigned
+          path: e2ee_app/e2ee_app-unsigned.ipa
+          retention-days: 14
