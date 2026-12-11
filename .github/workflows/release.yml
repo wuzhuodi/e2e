@@ -1,0 +1,133 @@
+name: Build All (Release)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+
+      - name: pub get
+        working-directory: e2ee_app
+        run: flutter pub get
+
+      - name: Build APK
+        working-directory: e2ee_app
+        run: flutter build apk --release
+
+      - name: Publish to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          # 先尝试创建 draft release（已存在则忽略错误），再上传产物
+          gh release create "$TAG" --title "E2EE Chat $TAG" --repo "$REPO" --draft 2>/dev/null || true
+          gh release upload "$TAG" e2ee_app/build/app/outputs/flutter-apk/app-release.apk --repo "$REPO" --clobber
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: e2ee_app/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+
+      - name: pub get
+        working-directory: e2ee_app
+        run: flutter pub get
+
+      - name: Build Windows
+        working-directory: e2ee_app
+        run: flutter build windows --release
+
+      - name: Package zip
+        shell: pwsh
+        working-directory: e2ee_app
+        run: Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "e2ee_app-windows.zip"
+
+      - name: Publish to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release create "$env:TAG" --title "E2EE Chat $env:TAG" --repo "$env:REPO" --draft 2>$null
+          gh release upload "$env:TAG" e2ee_app/e2ee_app-windows.zip --repo "$env:REPO" --clobber
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: e2ee_app/e2ee_app-windows.zip
+          retention-days: 14
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+
+      - name: pub get
+        working-directory: e2ee_app
+        run: flutter pub get
+
+      - name: Build iOS (no codesign)
+        working-directory: e2ee_app
+        run: flutter build ios --release --no-codesign
+
+      - name: Package IPA
+        working-directory: e2ee_app
+        run: |
+          mkdir -p Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r -y e2ee_app-unsigned.ipa Payload/
+          rm -rf Payload
+
+      - name: Publish to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" --title "E2EE Chat $TAG" --repo "$REPO" --draft 2>/dev/null || true
+          gh release upload "$TAG" e2ee_app/e2ee_app-unsigned.ipa --repo "$REPO" --clobber
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          path: e2ee_app/e2ee_app-unsigned.ipa
+          retention-days: 14

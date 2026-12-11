@@ -20,7 +20,7 @@
 | `e2ee_app/` | Flutter 客户端（Android + iOS + Windows） |
 | `e2ee_client/` | 命令行版客户端（加密层原型 + 自动化测试） |
 | `e2ee_prototype/` | 早期加密层验证原型 |
-| `.github/workflows/` | CI 构建（Android / iOS / Windows 三平台） |
+| `.github/workflows/` | CI 构建（打 tag 自动发布三平台产物到 Release） |
 | `.github/docs/` | iOS 侧载文档 |
 
 ## 技术栈
@@ -47,21 +47,24 @@
 
 ## 客户端构建（三个平台）
 
-### 方式一：GitHub Actions 一键构建（推荐）
+### 方式一：一键 Release（推荐）
 
-仓库已配好三个平台的 CI workflow（都在 `.github/workflows/`）：
+仓库已配好统一的 Release 构建流程（`.github/workflows/release.yml`）：**打一个 tag，三平台并行构建并自动发布到 GitHub Release**。
 
-| 平台 | Workflow | 产物 |
-|---|---|---|
-| Android | `android.yml` | `app-release.apk` |
-| iOS | `ios.yml` | `e2ee_app-unsigned.ipa`（需侧载签名） |
-| Windows | `windows.yml` | `e2ee_app-windows.zip`（解压即用） |
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
 
-**触发方式**：
-1. 手动：GitHub 仓库 → `Actions` → 选平台 workflow → `Run workflow`
-2. 或打 tag：`git tag v0.1.0 && git push origin v0.1.0`（三个 workflow 同时构建）
+构建完成后到 `GitHub → Releases` 下载三平台产物：
 
-产物在每次运行的 `Artifacts` 下载。
+| 平台 | 产物 |
+|---|---|
+| Android | `app-release.apk` |
+| iOS | `e2ee_app-unsigned.ipa`（需侧载签名） |
+| Windows | `e2ee_app-windows.zip`（解压即用） |
+
+> 产物发布为 **draft**，确认无误后在 Release 页面点「Publish」公开。
 
 ### 方式二：本地构建
 
@@ -81,7 +84,7 @@ flutter build windows --release
 
 **iOS**（需 macOS + Xcode，本机可无）：
 - 本机：`flutter build ios --release --no-codesign`
-- 无 Mac 场景走 GitHub Actions（见上），再侧载。
+- 无 Mac 场景走 Release 流程（见上），再侧载。
 
 ## 客户端使用
 

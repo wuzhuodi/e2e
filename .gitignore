@@ -30,6 +30,15 @@ build/
 .vscode/
 # libsignal WASM 构建产物（web）
 e2ee_app/web/pkg/
+# Windows 构建产物
+e2ee_app/windows/flutter/generated_plugin_registrant.cc
+e2ee_app/windows/flutter/generated_plugin_registrant.h
+e2ee_app/windows/flutter/generated_plugins.cmake
+e2ee_app/windows/flutter/ephemeral/
+# 打包产物（放 Release，不进仓库）
+*.zip
+*.apk
+*.ipa
 
 # ===== 密钥/敏感文件（绝对不能提交）=====
 *.pem
