@@ -7,7 +7,30 @@ on:
       - 'v*'
 
 jobs:
+  # 先创建 draft release，避免三个构建 job 竞争创建
+  create-release:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+    steps:
+      - id: vars
+        run: echo "tag=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "E2EE Chat ${GITHUB_REF_NAME}" \
+            --repo "${{ github.repository }}" \
+            --draft \
+            --notes "三平台构建产物（Android APK / iOS 未签名 IPA / Windows zip）" \
+            || echo "release already exists, continue"
+
   android:
+    needs: create-release
+    if: always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,12 +58,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
         run: |
-          # 先尝试创建 draft release（已存在则忽略错误），再上传产物
-          gh release create "$TAG" --title "E2EE Chat $TAG" --repo "$REPO" --draft 2>/dev/null || true
-          gh release upload "$TAG" e2ee_app/build/app/outputs/flutter-apk/app-release.apk --repo "$REPO" --clobber
+          gh release upload "${GITHUB_REF_NAME}" \
+            e2ee_app/build/app/outputs/flutter-apk/app-release.apk \
+            --repo "${{ github.repository }}" --clobber
 
       - uses: actions/upload-artifact@v4
         with:
@@ -49,6 +70,8 @@ jobs:
           retention-days: 14
 
   windows:
+    needs: create-release
+    if: always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped')
     runs-on: windows-latest
     defaults:
       run:
@@ -62,12 +85,9 @@ jobs:
         shell: pwsh
         run: |
           choco install unzip -y --no-progress
-          # 刷新 PATH 并验证
           $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-          where.exe unzip
-          unzip -v | Select-Object -First 1
-          # 把 PATH 持久化给后续步骤
           "PATH=$env:Path" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          where.exe unzip
 
       - uses: subosito/flutter-action@v2
         with:
@@ -79,8 +99,8 @@ jobs:
       - name: Flutter version
         run: flutter --version
 
-      # flutter_secure_storage_windows 需要 ATL 组件，windows-latest 默认不含，需补装
-      - name: Install ATL (VC++ ATL)
+      # flutter_secure_storage_windows 需要 ATL 组件，windows-latest 默认不含
+      - name: Install ATL
         working-directory: .
         shell: pwsh
         run: |
@@ -89,15 +109,12 @@ jobs:
           Write-Host "VS path: $vsPath"
           $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
           Start-Process -FilePath $installer -ArgumentList @(
-            "modify",
-            "--installPath", "`"$vsPath`"",
+            "modify", "--installPath", "`"$vsPath`"",
             "--add", "Microsoft.VisualStudio.Component.VC.ATL",
             "--quiet", "--norestart", "--wait"
           ) -Wait
-          Write-Host "ATL install exit: $LASTEXITCODE"
-          # 验证 atlstr.h 存在
           $atl = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Recurse -Filter "atlstr.h" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($atl) { Write-Host "ATL header found: $($atl.FullName)" } else { Write-Error "atlstr.h not found after ATL install" }
+          if ($atl) { Write-Host "ATL found: $($atl.FullName)" } else { Write-Error "atlstr.h not found" }
 
       - name: pub get
         run: flutter pub get
@@ -112,11 +129,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
         run: |
-          gh release create "$env:TAG" --title "E2EE Chat $env:TAG" --repo "$env:REPO" --draft 2>$null
-          gh release upload "$env:TAG" e2ee_app-windows.zip --repo "$env:REPO" --clobber
+          gh release upload "${env:GITHUB_REF_NAME}" e2ee_app-windows.zip --repo "${{ github.repository }}" --clobber
 
       - uses: actions/upload-artifact@v4
         with:
@@ -125,6 +139,8 @@ jobs:
           retention-days: 14
 
   ios:
+    needs: create-release
+    if: always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -155,11 +171,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
         run: |
-          gh release create "$TAG" --title "E2EE Chat $TAG" --repo "$REPO" --draft 2>/dev/null || true
-          gh release upload "$TAG" e2ee_app/e2ee_app-unsigned.ipa --repo "$REPO" --clobber
+          gh release upload "${GITHUB_REF_NAME}" \
+            e2ee_app/e2ee_app-unsigned.ipa \
+            --repo "${{ github.repository }}" --clobber
 
       - uses: actions/upload-artifact@v4
         with:
