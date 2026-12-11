@@ -66,6 +66,26 @@ jobs:
       - name: Flutter version
         run: flutter --version
 
+      # flutter_secure_storage_windows 需要 ATL 组件，windows-latest 默认不含，需补装
+      - name: Install ATL (VC++ ATL)
+        working-directory: .
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          Write-Host "VS path: $vsPath"
+          $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
+          Start-Process -FilePath $installer -ArgumentList @(
+            "modify",
+            "--installPath", "`"$vsPath`"",
+            "--add", "Microsoft.VisualStudio.Component.VC.ATL",
+            "--quiet", "--norestart", "--wait"
+          ) -Wait
+          Write-Host "ATL install exit: $LASTEXITCODE"
+          # 验证 atlstr.h 存在
+          $atl = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Recurse -Filter "atlstr.h" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($atl) { Write-Host "ATL header found: $($atl.FullName)" } else { Write-Error "atlstr.h not found after ATL install" }
+
       - name: pub get
         run: flutter pub get
 
