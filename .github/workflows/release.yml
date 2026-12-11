@@ -6,6 +6,10 @@ on:
     tags:
       - 'v*'
 
+# 创建 Release 与上传产物需要写权限
+permissions:
+  contents: write
+
 jobs:
   # 先创建 draft release，避免三个构建 job 竞争创建
   create-release:
@@ -21,12 +25,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            --title "E2EE Chat ${GITHUB_REF_NAME}" \
-            --repo "${{ github.repository }}" \
-            --draft \
-            --notes "三平台构建产物（Android APK / iOS 未签名 IPA / Windows zip）" \
-            || echo "release already exists, continue"
+          if gh release view "${GITHUB_REF_NAME}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "release ${GITHUB_REF_NAME} already exists"
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "E2EE Chat ${GITHUB_REF_NAME}" \
+              --repo "${{ github.repository }}" \
+              --draft \
+              --notes "三平台构建产物（Android APK / iOS 未签名 IPA / Windows zip）"
+          fi
 
   android:
     needs: create-release
