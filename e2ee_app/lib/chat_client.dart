@@ -149,9 +149,41 @@ class ChatClient extends ChangeNotifier {
       if (raw['offline'] == true) {
         _channel?.sink.add(jsonEncode({'type': 'ack', 'ids': [raw['id']]}));
       }
+    } on LibSignalException catch (e) {
+      debugPrint('解密失败 code=${e.code}: ${e.message}');
+      if (e.code == LibSignalErrorCode.untrustedIdentity) {
+        // 对方身份钥变了：删除旧会话，下次收到 pre-key 消息会重建。
+        // 同时提示用户核对安全码。
+        await _crypto!.sessionStore.deleteAllSessions(from);
+        _addSystemNotice(from, '⚠ 对方安全码已变更，会话已重置。请核对安全码。');
+        if (raw['offline'] == true) {
+          _channel?.sink.add(jsonEncode({'type': 'ack', 'ids': [raw['id']]}));
+        }
+      } else {
+        // 其他解密失败（可能是旧会话残留）：清掉该会话，提示用户重发
+        await _crypto!.sessionStore.deleteAllSessions(from);
+        _addSystemNotice(from, '⚠ 收到无法解密的消息（${e.code}），会话已重置，请让对方重发。');
+        if (raw['offline'] == true) {
+          // 消费掉，避免一直堆积
+          _channel?.sink.add(jsonEncode({'type': 'ack', 'ids': [raw['id']]}));
+        }
+      }
     } catch (e) {
-      debugPrint('解密失败: $e');
+      debugPrint('解密异常: $e');
+      _addSystemNotice(from, '⚠ 消息解密异常，无法显示。');
+      if (raw['offline'] == true) {
+        _channel?.sink.add(jsonEncode({'type': 'ack', 'ids': [raw['id']]}));
+      }
     }
+  }
+
+  /// 在会话中插入一条系统提示（非加密，仅本地显示，不落库）。
+  void _addSystemNotice(String peer, String text) {
+    _conversations.putIfAbsent(peer, () => []).add(
+          Message(peer: peer, text: text, outgoing: false, time: DateTime.now()),
+        );
+    if (!_contacts.contains(peer)) _contacts.add(peer);
+    notifyListeners();
   }
 
   /// 发送消息（必要时先建立会话）。
