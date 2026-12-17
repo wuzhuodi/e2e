@@ -1,7 +1,12 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../chat_client.dart';
 import '../crypto.dart';
+import '../image_utils.dart';
 
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key, required this.client, required this.peer});
@@ -15,6 +20,8 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final _input = TextEditingController();
+  final _picker = ImagePicker();
+  bool _sendingImage = false;
 
   @override
   void dispose() {
@@ -31,7 +38,10 @@ class _ChatPageState extends State<ChatPage> {
     } on IdentityChangedException {
       // 身份钥变化 -> 弹安全码核对
       if (!mounted) return;
-      await _showIdentityChangeDialog(text);
+      await _showIdentityChangeDialog(
+        retrySend: () => widget.client.send(widget.peer, text),
+        onSuccess: _input.clear,
+      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -39,8 +49,92 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Future<ImageSource?> _chooseImageSource() async {
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      return showModalBottomSheet<ImageSource>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('从相册选择'),
+                onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+              ),
+              ListTile(
+                leading: const Icon(Icons.camera_alt_outlined),
+                title: const Text('拍照'),
+                onTap: () => Navigator.pop(ctx, ImageSource.camera),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return ImageSource.gallery;
+  }
+
+  Future<void> _pickAndSendImage() async {
+    if (_sendingImage) return;
+    final source = await _chooseImageSource();
+    if (source == null || !mounted) return;
+
+    XFile? picked;
+    try {
+      picked = await _picker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 85,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('选择图片失败: $e')));
+      return;
+    }
+    if (picked == null || !mounted) return;
+
+    setState(() => _sendingImage = true);
+    try {
+      final rawBytes = await picked.readAsBytes();
+      final prepared = await prepareImageForSending(
+        rawBytes,
+        filename: picked.name,
+      );
+      try {
+        await widget.client.sendImage(
+          widget.peer,
+          prepared.bytes,
+          mime: prepared.mime,
+          name: prepared.name,
+        );
+      } on IdentityChangedException {
+        if (!mounted) return;
+        await _showIdentityChangeDialog(
+          retrySend: () => widget.client.sendImage(
+            widget.peer,
+            prepared.bytes,
+            mime: prepared.mime,
+            name: prepared.name,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('发送图片失败: $e')));
+    } finally {
+      if (mounted) setState(() => _sendingImage = false);
+    }
+  }
+
   /// 身份钥变化：提示核对安全码，确认后接受并重发。
-  Future<void> _showIdentityChangeDialog(String originalText) async {
+  Future<void> _showIdentityChangeDialog({
+    required Future<void> Function() retrySend,
+    VoidCallback? onSuccess,
+  }) async {
     final sn = widget.client.pendingSafetyNumber(widget.peer) ?? '';
     if (!mounted) return;
     final accept = await showDialog<bool>(
@@ -92,8 +186,8 @@ class _ChatPageState extends State<ChatPage> {
       try {
         await widget.client.acceptIdentityChange(widget.peer);
         // 重发原消息
-        await widget.client.send(widget.peer, originalText);
-        _input.clear();
+        await retrySend();
+        onSuccess?.call();
         if (!mounted) return;
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('已信任新安全码')));
@@ -179,29 +273,51 @@ class _ChatPageState extends State<ChatPage> {
                           : Alignment.centerLeft,
                       child: Container(
                         margin: const EdgeInsets.symmetric(vertical: 4),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
                         constraints: BoxConstraints(
                           maxWidth: MediaQuery.of(context).size.width * 0.7,
                         ),
                         decoration: BoxDecoration(
-                          color: m.outgoing
-                              ? Theme.of(context).colorScheme.primary
-                              : Theme.of(context)
-                                  .colorScheme
-                                  .surfaceContainerHighest,
+                          color: m.isImage
+                              ? Colors.transparent
+                              : m.outgoing
+                                  ? Theme.of(context).colorScheme.primary
+                                  : Theme.of(context)
+                                      .colorScheme
+                                      .surfaceContainerHighest,
                           borderRadius: BorderRadius.circular(16),
                         ),
-                        child: Text(
-                          m.text,
-                          style: TextStyle(
-                            color: m.outgoing
-                                ? Theme.of(context).colorScheme.onPrimary
-                                : null,
-                          ),
-                        ),
+                        padding: m.isImage
+                            ? EdgeInsets.zero
+                            : const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                        child: m.isImage
+                            ? GestureDetector(
+                                onTap: () => _showImagePreview(m.imageBytes!),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 240,
+                                      maxHeight: 300,
+                                    ),
+                                    child: Image.memory(
+                                      m.imageBytes!,
+                                      fit: BoxFit.cover,
+                                      gaplessPlayback: true,
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : Text(
+                                m.text,
+                                style: TextStyle(
+                                  color: m.outgoing
+                                      ? Theme.of(context).colorScheme.onPrimary
+                                      : null,
+                                ),
+                              ),
                       ),
                     );
                   },
@@ -214,6 +330,17 @@ class _ChatPageState extends State<ChatPage> {
               padding: const EdgeInsets.all(8),
               child: Row(
                 children: [
+                  IconButton(
+                    icon: _sendingImage
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.image_outlined),
+                    tooltip: '发送图片',
+                    onPressed: _sendingImage ? null : _pickAndSendImage,
+                  ),
                   Expanded(
                     child: TextField(
                       controller: _input,
@@ -230,6 +357,37 @@ class _ChatPageState extends State<ChatPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  void _showImagePreview(Uint8List bytes) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black87,
+      builder: (ctx) => Dialog.fullscreen(
+        backgroundColor: Colors.black,
+        child: Stack(
+          children: [
+            Center(
+              child: InteractiveViewer(
+                minScale: 0.5,
+                maxScale: 4.0,
+                child: Image.memory(bytes),
+              ),
+            ),
+            Positioned(
+              top: 16,
+              right: 16,
+              child: SafeArea(
+                child: IconButton(
+                  icon: const Icon(Icons.close, color: Colors.white, size: 28),
+                  onPressed: () => Navigator.pop(ctx),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

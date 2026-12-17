@@ -1,6 +1,14 @@
 # E2EE Chat（端到端加密聊天 · 个人学习版）
 
-基于 Signal 协议（X3DH + Double Ratchet）的端到端加密 1 对 1 文字聊天，3~4 人场景。
+基于 Signal 协议（X3DH + Double Ratchet）的端到端加密 1 对 1 文字与图片聊天，3~4 人场景。
+
+## 功能特性
+
+- **端到端加密文字与图片消息**：
+  - 1 对 1 实时收发文字与图片（支持离线密文暂存与上线后 ACK 删除）。
+  - Android / iOS 支持从相册选择或拍照发送；Windows 支持选择本地图片文件。
+  - 发送前在客户端后台自动压缩并纠正方向（最长边不超过 1600px、压缩后控制在 750 KB 以内，小体积 GIF 保留动图），再经 Signal 会话加密发送。
+  - 聊天页支持点击图片全屏双指/滚轮缩放预览；会话列表展示 `[图片]` 摘要。
 
 ## 架构
 
@@ -27,7 +35,7 @@
 
 - **客户端**：Flutter（Dart），一套代码三平台（Android / iOS / Windows）
 - **加密**：`libsignal`（官方 Rust libsignal 的 Dart FFI 绑定），X3DH + Double Ratchet + Kyber 后量子
-- **客户端本地存储**：SQLCipher（聊天记录）+ flutter_secure_storage（密钥、token）
+- **客户端本地存储**：Android / iOS 使用 SQLCipher 整库加密，Windows 使用 `sqflite_common_ffi` + 字段级 AES-256-GCM-SIV 加密（文字与图片均加密落盘）；密钥与 token 存 `flutter_secure_storage`
 - **服务端**：Python + FastAPI + SQLite，Argon2id 密码哈希
 - **部署**：Nginx + Cloudflare CDN + systemd
 
@@ -35,7 +43,8 @@
 
 - Signal 协议（X3DH 密钥协商 + Double Ratchet 前向保密）
 - 身份钥变更 → 安全码核对（60 位数字）→ 用户确认后才信任（防中间人攻击）
-- 客户端所有持久化数据加密（聊天记录 SQLCipher，密钥 Keystore/Keychain）
+- 客户端所有持久化数据加密（聊天文字与图片均加密落盘，密钥存于 Keystore / Keychain / Windows DPAPI）
+- 图片与文字共用同一条 Signal 加密通道，服务端仅转发和暂存密文，不存储明文或图片文件
 - 服务端零明文、登录限流、令牌只存哈希
 - 服务器只暂存未投递密文，ACK 后删除
 
@@ -104,5 +113,6 @@ https://wuzhuodi.dpdns.org
 
 - 元数据可见：服务器知道谁给谁发、何时发、消息大小
 - iOS 无后台推送、免费证书 7 天过期
-- 无历史同步、无群聊、无多设备
+- 无历史同步、无群聊、无多设备、暂不支持通用文件/音视频通话
+- 单张图片经客户端压缩后发送（加密前上限 1 MB），适合日常照片与表情图分享
 - 个人学习项目，未经专业安全审计

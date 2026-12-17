@@ -10,20 +10,47 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'api.dart';
 import 'crypto.dart';
 import 'db.dart';
+import 'message_payload.dart';
 
-/// 一条聊天消息。
+/// 一条聊天消息（支持纯文本与图片）。
 class Message {
   Message({
     required this.peer,
     required this.text,
     required this.outgoing,
     required this.time,
+    this.imageBytes,
+    this.imageMime,
+    this.imageName,
   });
+
+  factory Message.fromPayload({
+    required String peer,
+    required MessagePayload payload,
+    required bool outgoing,
+    required DateTime time,
+  }) {
+    return Message(
+      peer: peer,
+      text: payload.text,
+      outgoing: outgoing,
+      time: time,
+      imageBytes: payload.imageBytes,
+      imageMime: payload.imageMime,
+      imageName: payload.imageName,
+    );
+  }
 
   final String peer;
   final String text;
   final bool outgoing;
   final DateTime time;
+  final Uint8List? imageBytes;
+  final String? imageMime;
+  final String? imageName;
+
+  bool get isImage => imageBytes != null;
+  String get previewText => isImage ? '[图片]' : text;
 }
 
 /// 核心业务：登录、密钥、WebSocket、收发消息、会话管理。
@@ -145,7 +172,16 @@ class ChatClient extends ChangeNotifier {
   ) async {
     try {
       final plaintext = await _crypto!.decrypt(from, ciphertext);
-      await _add(Message(peer: from, text: plaintext, outgoing: false, time: DateTime.now()));
+      final payload = MessagePayload.decode(plaintext);
+      await _add(
+        Message.fromPayload(
+          peer: from,
+          payload: payload,
+          outgoing: false,
+          time: DateTime.now(),
+        ),
+        rawForDb: plaintext,
+      );
       if (raw['offline'] == true) {
         _channel?.sink.add(jsonEncode({'type': 'ack', 'ids': [raw['id']]}));
       }
@@ -186,10 +222,46 @@ class ChatClient extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 发送消息（必要时先建立会话）。
+  /// 发送文本消息（必要时先建立会话）。
   ///
   /// 每次发送前都校验对方身份钥；若变化抛 [IdentityChangedException]，不发送。
-  Future<void> send(String to, String text) async {
+  Future<void> send(String to, String text) {
+    final msg = Message(
+      peer: to,
+      text: text,
+      outgoing: true,
+      time: DateTime.now(),
+    );
+    return _encryptAndSend(to, text, msg);
+  }
+
+  /// 发送图片消息（图片 bytes 将作为加密载荷通过 Signal 会话发送）。
+  ///
+  /// 每次发送前都校验对方身份钥；若变化抛 [IdentityChangedException]，不发送。
+  Future<void> sendImage(
+    String to,
+    Uint8List imageBytes, {
+    String mime = 'image/jpeg',
+    String? name,
+  }) {
+    final wire = MessagePayload.encodeImage(
+      bytes: imageBytes,
+      mime: mime,
+      name: name,
+    );
+    final msg = Message(
+      peer: to,
+      text: '[图片]',
+      outgoing: true,
+      time: DateTime.now(),
+      imageBytes: imageBytes,
+      imageMime: mime,
+      imageName: name,
+    );
+    return _encryptAndSend(to, wire, msg);
+  }
+
+  Future<void> _encryptAndSend(String to, String rawPayload, Message localMsg) async {
     try {
       // 每次发送前拉取对方公钥包，校验身份钥是否变化
       final bundle = await _api!.fetchKeys(to);
@@ -199,14 +271,14 @@ class ChatClient extends ChangeNotifier {
       if (!await _crypto!.hasSession(to)) {
         await _crypto!.establishSession(to, bundle);
       }
-      final b64 = await _crypto!.encrypt(to, text);
+      final b64 = await _crypto!.encrypt(to, rawPayload);
       _channel?.sink.add(jsonEncode({
         'type': 'message',
         'to': to,
         'id': _genId(),
         'ciphertext': b64,
       }));
-      await _add(Message(peer: to, text: text, outgoing: true, time: DateTime.now()));
+      await _add(localMsg, rawForDb: rawPayload);
     } on IdentityChangedException catch (e) {
       // 记下待核对状态，供 UI 弹窗
       final peerIdentity = PublicKey.deserialize(
@@ -264,10 +336,14 @@ class ChatClient extends ChangeNotifier {
     return fp.displayString();
   }
 
-  Future<void> _add(Message m) async {
+  Future<void> _add(Message m, {String? rawForDb}) async {
     _conversations.putIfAbsent(m.peer, () => []).add(m);
     if (!_contacts.contains(m.peer)) _contacts.add(m.peer);
-    await _db?.insertMessage(peer: m.peer, outgoing: m.outgoing, text: m.text);
+    await _db?.insertMessage(
+      peer: m.peer,
+      outgoing: m.outgoing,
+      text: rawForDb ?? m.text,
+    );
     notifyListeners();
   }
 
@@ -278,9 +354,9 @@ class ChatClient extends ChangeNotifier {
       final stored = await _db!.loadMessages(peer);
       if (!_contacts.contains(peer)) _contacts.add(peer);
       _conversations[peer] = stored
-          .map((m) => Message(
+          .map((m) => Message.fromPayload(
                 peer: m.peer,
-                text: m.text,
+                payload: MessagePayload.decode(m.text),
                 outgoing: m.outgoing,
                 time: m.time,
               ))

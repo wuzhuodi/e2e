@@ -72,7 +72,7 @@ class _HomePageState extends State<HomePage> {
                   itemBuilder: (context, i) {
                     final peer = contacts[i];
                     final msgs = widget.client.messagesOf(peer);
-                    final last = msgs.isEmpty ? '' : msgs.last.text;
+                    final last = msgs.isEmpty ? '' : msgs.last.previewText;
                     return ListTile(
                       leading: const CircleAvatar(child: Icon(Icons.person)),
                       title: Text(peer),
