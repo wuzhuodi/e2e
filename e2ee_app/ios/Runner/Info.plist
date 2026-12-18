@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>选择照片以端到端加密发送给联系人</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>将收到的图片保存到系统相册</string>
 	<key>NSCameraUsageDescription</key>
 	<string>拍摄照片以端到端加密发送给联系人</string>
 	<key>UIApplicationSceneManifest</key>
