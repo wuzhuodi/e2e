@@ -51,4 +51,5 @@ workflows:
           fi
           gh release upload "$CM_TAG" e2ee_app-unsigned.ipa --repo "$REPO" --clobber
     artifacts:
+      - e2ee_app-unsigned.ipa
       - e2ee_app/e2ee_app-unsigned.ipa
